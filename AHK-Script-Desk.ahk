@@ -10,6 +10,10 @@ class ScriptDesk {
         this.folder := DirExist(previous) ? previous : A_ScriptDir
         this.signature := ""
         this.rows := []
+        this.searchHits := []
+        this.searchIndex := 0
+        this.searchQuery := ""
+        this.searchTimer := ObjBindMethod(this, "SearchNow")
         this.collapsed := Map()
         this.collapsed.CaseSense := "Off"
         this.editPath := ""
@@ -75,7 +79,7 @@ class ScriptDesk {
         g.SetFont("s10 Norm cD9BFE5", "Comfortaa")
         this.filter := g.Add("Edit", "x22 y126 w323 h31 -E0x200 -E0x10000 -0x800000 Background291035")
         DllCall("SendMessageW", "Ptr", this.filter.Hwnd, "UInt", 0x1501, "Ptr", 1, "Str", "Search names or code...", "Ptr")
-        this.filter.OnEvent("Change", (*) => this.Refresh(true))
+        this.filter.OnEvent("Change", (*) => SetTimer(this.searchTimer, -150))
         this.scriptHeader := g.Add("Text", "x22 y167 w211 h24 +0x200 Background351744 cFF5500", "    Script")
         this.statusHeader := g.Add("Text", "x237 y167 w108 h24 +0x200 Background351744 cFF5500", "   Status")
         this.list := g.Add("ListView", "x22 y195 w323 h287 -Hdr -Multi -E0x200 -E0x10000 -0x800000 +LV0x10000 Background30133D cD9BFE5", ["Script", "Status"])
@@ -101,9 +105,10 @@ class ScriptDesk {
         this.saveBtn := this.AddButton("x855 y165 w143 h36", "Save", "accent", (*) => this.Save())
 
         g.SetFont("s11 Norm cD9BFE5", "Consolas")
-        this.editor := g.Add("Edit", "x370 y211 w628 h311 -E0x200 -E0x10000 -0x800000 Multi HScroll WantTab -Wrap Limit1000000 ReadOnly Background30133D", "Select a script on the left, or create one with + New script.")
+        this.editor := g.Add("Edit", "x370 y211 w628 h311 -E0x200 -E0x10000 -0x800000 Multi HScroll WantTab -Wrap Limit1000000 +0x100 ReadOnly Background30133D", "Select a script on the left, or create one with + New script.")
         g.SetFont("s9 Norm cCDA9D5", "Comfortaa")
-        this.editorHelp := g.Add("Text", "x370 y535 w628 h35 Background260D32", "* Unsaved draft  |  Ctrl+S to save  |  Ctrl+F to search scripts")
+        this.editorHelp := g.Add("Text", "x370 y535 w476 h35 Background260D32", "* Unsaved draft  |  Ctrl+S to save  |  Ctrl+F to search scripts")
+        this.nextHitBtn := this.AddButton("x855 y535 w143 h34 Hidden", "Next match", "accent", (*) => this.NextSearchHit())
         this.folderLine := g.Add("Text", "x22 y581 w976 h18 +0x8000", "")
         this.status := g.Add("Text", "x22 y604 w976 h32 cFF5500", "Select to edit. Drag rows to reorder.")
         this.editor.OnEvent("Change", (*) => this.EditorChanged())
@@ -356,7 +361,7 @@ class ScriptDesk {
         this.Squircle(this.scriptHeader, 8)
         this.Squircle(this.statusHeader, 8)
         this.Squircle(this.list, 18)
-        for ctrl in [this.newBtn, this.minimizeBtn, this.maximizeBtn, this.closeBtn, this.renameBtn, this.deleteBtn, this.chooseBtn, this.folderBtn, this.refreshBtn, this.runBtn, this.stopBtn, this.reloadBtn, this.resetBtn, this.saveBtn]
+        for ctrl in [this.newBtn, this.minimizeBtn, this.maximizeBtn, this.closeBtn, this.renameBtn, this.deleteBtn, this.chooseBtn, this.folderBtn, this.refreshBtn, this.runBtn, this.stopBtn, this.reloadBtn, this.resetBtn, this.saveBtn, this.nextHitBtn]
             this.PaintButton(ctrl)
         this.Squircle(this.filter, 9)
         this.Squircle(this.editor, 13)
@@ -397,7 +402,8 @@ class ScriptDesk {
         this.list.Move(,,,height-353)
         this.editor.Move(,,width-392,height-329)
         this.editorLabel.Move(,,width-392)
-        this.editorHelp.Move(,height-105,width-392)
+        this.editorHelp.Move(,height-105,width-544)
+        this.nextHitBtn.Move(width-165,height-105)
         this.renameBtn.Move(,height-148)
         this.deleteBtn.Move(,height-148)
         for ctrl in [this.chooseBtn, this.folderBtn, this.refreshBtn]
@@ -415,6 +421,11 @@ class ScriptDesk {
         this.ClearEditor()
         this.folder := folder
         this.filter.Value := ""
+        SetTimer(this.searchTimer, 0)
+        this.searchQuery := ""
+        this.searchHits := []
+        this.searchIndex := 0
+        this.SyncNextMatch()
         try {
             DirCreate(this.prefDir)
             IniWrite(folder, this.prefPath, "General", "Folder")
@@ -811,6 +822,137 @@ class ScriptDesk {
         this.Refresh(true, this.editPath, path)
     }
 
+    ; Use the editor's raw UTF-16 text so CRLF offsets match EM_SETSEL.
+    NativeEditorText() {
+        hwnd := this.editor.Hwnd
+        length := DllCall("user32\GetWindowTextLengthW", "Ptr", hwnd, "Int")
+        if length < 1
+            return ""
+        chars := Buffer((length + 1) * 2, 0)
+        read := DllCall("user32\GetWindowTextW", "Ptr", hwnd, "Ptr", chars, "Int", length + 1, "Int")
+        return read > 0 ? StrGet(chars, read, "UTF-16") : ""
+    }
+
+    BuildSearchHits(query) {
+        hits := []
+        for row in this.rows {
+            if row.group
+                continue
+            path := row.path
+            if path = this.editPath {
+                value := this.NativeEditorText()
+            } else {
+                try {
+                    if FileGetSize(path) > 400000
+                        continue
+                    value := this.ReadScript(path)
+                    if this.drafts.Has(path) && this.NormalizeLines(this.drafts[path].baseline) == value
+                        value := this.NormalizeLines(this.drafts[path].value)
+                } catch {
+                    continue
+                }
+            }
+            pos := 1, occurrence := 0
+            while (pos := InStr(value, query, false, pos)) {
+                occurrence += 1
+                hits.Push({path: path, occurrence: occurrence})
+                pos += StrLen(query)
+            }
+        }
+        return hits
+    }
+
+    SearchNow() {
+        query := Trim(this.filter.Value)
+        hadSearch := this.searchQuery != ""
+        this.searchQuery := query
+        this.searchIndex := 0
+        this.Refresh(true)
+        this.searchHits := query = "" ? [] : this.BuildSearchHits(query)
+        if this.searchHits.Length {
+            this.ShowSearchHit(1)
+        } else {
+            if hadSearch
+                DllCall("user32\SendMessageW", "Ptr", this.editor.Hwnd, "UInt", 0xB1, "Ptr", -1, "Ptr", 0, "Ptr")
+            if query != "" {
+                for row in this.rows {
+                    if row.group
+                        continue
+                    if row.path = this.editPath || this.EditFile(row.path)
+                        this.SelectRow(row.path)
+                    break
+                }
+            }
+        }
+        this.SyncNextMatch()
+    }
+
+    SelectCodeMatch(query, occurrence) {
+        value := this.NativeEditorText()
+        pos := 1
+        Loop occurrence {
+            pos := InStr(value, query, false, pos)
+            if !pos
+                return false
+            if A_Index < occurrence
+                pos += StrLen(query)
+        }
+        hwnd := this.editor.Hwnd
+        DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0xB1, "Ptr", pos - 1, "Ptr", pos - 1 + StrLen(query), "Ptr")
+        DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0xB7, "Ptr", 0, "Ptr", 0, "Ptr")
+        return true
+    }
+
+    ShowSearchHit(index) {
+        if index < 1 || index > this.searchHits.Length
+            return false
+        hit := this.searchHits[index]
+        if hit.path != this.editPath && !this.EditFile(hit.path)
+            return false
+        if !this.SelectCodeMatch(this.searchQuery, hit.occurrence)
+            return false
+        this.SelectRow(hit.path)
+        this.searchIndex := index
+        return true
+    }
+
+    SyncNextMatch() {
+        total := this.searchHits.Length
+        this.nextHitBtn.Visible := total > 1
+        if total > 1
+            this.SetButtonCaption(this.nextHitBtn, this.searchIndex " of " total "  →")
+    }
+
+    NextSearchHit() {
+        if this.searchQuery != Trim(this.filter.Value) {
+            SetTimer(this.searchTimer, 0)
+            this.SearchNow()
+            return
+        }
+        if this.searchQuery = ""
+            return
+        previous := this.searchIndex > 0 && this.searchIndex <= this.searchHits.Length ? this.searchHits[this.searchIndex] : 0
+        this.Refresh(true)
+        this.searchHits := this.BuildSearchHits(this.searchQuery)
+        total := this.searchHits.Length
+        cursor := 0
+        if IsObject(previous) {
+            for index, hit in this.searchHits {
+                if hit.path = previous.path && hit.occurrence = previous.occurrence {
+                    cursor := index
+                    break
+                }
+            }
+        }
+        this.searchIndex := 0
+        Loop total {
+            index := Mod(cursor + A_Index - 1, total) + 1
+            if this.ShowSearchHit(index)
+                break
+        }
+        this.SyncNextMatch()
+    }
+
     MatchesScript(path, name, query) {
         if query = "" || InStr(name, query)
             return true
@@ -985,6 +1127,16 @@ class ScriptDesk {
             return
         }
         this.SelectRow(path)
+        if this.searchQuery != "" && this.searchQuery = Trim(this.filter.Value) {
+            this.searchIndex := 0
+            for index, hit in this.searchHits {
+                if hit.path = path && this.SelectCodeMatch(this.searchQuery, hit.occurrence) {
+                    this.searchIndex := index
+                    break
+                }
+            }
+            this.SyncNextMatch()
+        }
         if path = this.selfPath
             this.Say("Edit the Desk here, then click Save & restart. Only paste code you trust.")
         else
