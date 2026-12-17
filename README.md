@@ -35,6 +35,7 @@ Suggestions, problems or bugs? Let me know in
 
 - Groups scripts by folder, including nested folders. Click a folder row or press **Space** on it to expand or collapse it.
 - **Ctrl+F** searches filenames, saved code and drafts, including scripts in collapsed folders.
+- The first code match opens and highlights automatically. If there are multiple matches, click **1 of N →** to cycle through them, even across scripts.
 - Keeps drafts when switching scripts. **Ctrl+S** saves; **Run** and **Reload** use the saved code.
 - Drag scripts to reorder them within their folder. Rename scripts or send them to the Recycle Bin.
 - Select **This app** to edit the Desk itself. **Save & restart** checks the new code and keeps a `.previous` backup.
