@@ -1,0 +1,5 @@
+*.previous
+.ahk-desk-check-*.ahk
+settings.ini
+drafts-*.txt
+sort-order.txt
