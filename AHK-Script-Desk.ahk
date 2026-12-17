@@ -9,6 +9,9 @@ class ScriptDesk {
         previous := IniRead(this.prefPath, "General", "Folder", "")
         this.folder := DirExist(previous) ? previous : A_ScriptDir
         this.signature := ""
+        this.rows := []
+        this.collapsed := Map()
+        this.collapsed.CaseSense := "Off"
         this.editPath := ""
         this.original := ""
         this.clean := ""
@@ -79,6 +82,7 @@ class ScriptDesk {
         this.list.ModifyCol(1, 216)
         this.list.ModifyCol(2, 88)
         this.list.OnEvent("ItemSelect", (ctrl, row, isSelected) => isSelected ? this.SelectScript(row) : 0)
+        this.list.OnEvent("Click", (ctrl, row) => this.ToggleGroup(row))
         this.renameBtn := this.AddButton("x22 y492 w155 h33", "Rename", "soft", (*) => this.RenameScript())
         this.deleteBtn := this.AddButton("x189 y492 w156 h33", "Delete", "soft", (*) => this.RecycleScript())
         this.chooseBtn := this.AddButton("x22 y535 w112 h36", "Choose folder", "soft", (*) => this.ChooseFolder())
@@ -450,11 +454,11 @@ class ScriptDesk {
         return RTrim(result, Chr(10))
     }
 
-    SaveOrder(items) {
+    SaveOrder(items, folder) {
         newOrder := []
         for path in this.order {
             SplitPath(path,, &dir)
-            if RTrim(dir, "\") != RTrim(this.folder, "\")
+            if RTrim(dir, "\") != RTrim(folder, "\")
                 newOrder.Push(path)
         }
         for path in items
@@ -520,8 +524,8 @@ class ScriptDesk {
     DragStart() {
         this.drag := 0
         where := this.ListHit()
-        if IsObject(where) && where.row > 0
-            this.drag := {path: this.RowPath(where.row), folder: this.folder, x: where.x, y: where.y}
+        if IsObject(where) && (path := this.RowPath(where.row)) != ""
+            this.drag := {path: path, folder: this.folder, x: where.x, y: where.y}
     }
 
     DragFinish() {
@@ -536,20 +540,32 @@ class ScriptDesk {
             this.Say("Clear the search before rearranging the list.")
             return
         }
-        count := this.list.GetCount()
-        to := target.row > 0 ? target.row : count
-        paths := [], from := 0
-        Loop count {
-            path := this.RowPath(A_Index)
-            if path = source.path
-                from := A_Index
-            paths.Push(path)
+        targetPath := this.RowPath(target.row)
+        if targetPath = "" || targetPath = source.path
+            return
+        SplitPath(source.path,, &fromDir)
+        SplitPath(targetPath,, &toDir)
+        if fromDir != toDir {
+            this.Say("Drag scripts within the same folder to reorder them.")
+            return
+        }
+        paths := [], from := 0, to := 0
+        for row in this.rows {
+            if row.group
+                continue
+            SplitPath(row.path,, &dir)
+            if dir != fromDir
+                continue
+            paths.Push(row.path)
+            if row.path = source.path
+                from := paths.Length
+            if row.path = targetPath
+                to := paths.Length
         }
         if !from || !to || from = to
             return
-        moving := paths.RemoveAt(from)
-        paths.InsertAt(to, moving)
-        saved := this.SaveOrder(paths)
+        paths.InsertAt(to, paths.RemoveAt(from))
+        saved := this.SaveOrder(paths, fromDir)
         this.Refresh(true, this.editPath)
         if saved
             this.Say("Script order saved.")
@@ -592,19 +608,11 @@ class ScriptDesk {
                 this.draftsDirty := true
                 this.PersistDrafts()
             }
-            paths := []
-            Loop this.list.GetCount()
-                paths.Push(this.RowPath(A_Index) = path ? dest : this.RowPath(A_Index))
-            ; Avoid replacing the saved full order with only filtered results.
-            if Trim(this.filter.Value) = ""
-                this.SaveOrder(paths)
-            else {
-                for index, item in this.order {
-                    if item = path
-                        this.order[index] := dest
-                }
-                this.PersistOrder()
+            for index, item in this.order {
+                if item = path
+                    this.order[index] := dest
             }
+            this.PersistOrder()
             this.editPath := dest
             this.Refresh(true, dest)
             this.EditorChanged()
@@ -685,52 +693,122 @@ class ScriptDesk {
         return out
     }
 
-    Refresh(quiet := false, selectPath := "") {
+    Refresh(quiet := false, selectPath := "", focusGroup := "") {
         if selectPath = ""
             selectPath := this.editPath
         running := this.running := this.RunningWindows()
-        files := ""
         filter := Trim(this.filter.Value)
-        if DirExist(this.folder) {
-            Loop Files RTrim(this.folder, "\") "\*.ahk", "F" {
-                if A_LoopFileExt = "ahk" && this.MatchesScript(A_LoopFileFullPath, A_LoopFileName, filter)
-                    files .= A_LoopFileFullPath Chr(10)
-            }
-        }
-        files := this.OrderedFiles(Sort(RTrim(files, Chr(10))))
-        sig := files Chr(10) "::"
+        files := this.OrderedFiles(Sort(RTrim(this.CollectScripts(this.folder, filter), Chr(10))))
+        sig := (filter != "") ":" files Chr(10) "::"
         if files != "" {
             for path in StrSplit(files, Chr(10))
                 sig .= (running.Has(path) ? "1" : "0") (this.drafts.Has(path) ? "*" : "-")
         }
         if sig != this.signature {
-            this.signature := sig
+            tree := this.BuildScriptTree(files)
             this.listBusy := true
-            this.list.Delete()
-            chosen := 0
-            count := 0
-            activeCount := 0
-            if files != "" {
-                for path in StrSplit(files, Chr(10)) {
-                    SplitPath(path, &name)
-                    isRunning := running.Has(path)
-                    state := path = this.selfPath ? "This app" : (isRunning ? "Running" : "Stopped")
-                    row := this.list.Add(, name, state (this.drafts.Has(path) ? "  *" : ""))
-                    count += 1
-                    activeCount += isRunning ? 1 : 0
-                    if path = selectPath
-                        chosen := row
+            this.list.Opt("-Redraw")
+            try {
+                this.rows := []
+                this.list.Delete()
+                chosen := 0, groupRow := 0, activeCount := 0
+                this.DrawScriptTree(tree, 0, filter != "", selectPath, focusGroup, running, &chosen, &groupRow)
+                if chosen
+                    this.list.Modify(chosen, "Select Focus Vis")
+                if groupRow
+                    this.list.Modify(groupRow, "Focus Vis")
+                count := 0
+                if files != "" {
+                    for path in StrSplit(files, Chr(10)) {
+                        count += 1
+                        activeCount += running.Has(path) ? 1 : 0
+                    }
                 }
+                this.countLabel.Value := filter != "" && count = 0 ? "No matches" : count " listed  /  " activeCount " running"
+                this.signature := sig
+            } finally {
+                this.listBusy := false
+                this.list.Opt("+Redraw")
             }
-            if chosen
-                this.list.Modify(chosen, "Select Focus Vis")
-            this.listBusy := false
-            this.countLabel.Value := filter != "" && count = 0 ? "No matches" : count " listed  /  " activeCount " running"
         }
         this.folderLine.Value := "FOLDER  /  " this.folder
         this.Buttons()
         if !quiet && !DirExist(this.folder)
             this.Say("Folder not found. Click Choose folder to open another.")
+    }
+
+    CollectScripts(folder, filter) {
+        if !DirExist(folder)
+            return ""
+        prefix := RTrim(folder, "\") "\"
+        files := ""
+        Loop Files prefix "*.ahk", "F" {
+            if A_LoopFileExt = "ahk" && this.MatchesScript(A_LoopFileFullPath, A_LoopFileName, filter)
+                files .= A_LoopFileFullPath Chr(10)
+        }
+        Loop Files prefix "*", "D" {
+            ; Skip junctions and directory symlinks, including links out of the selected root.
+            flags := DllCall("kernel32\GetFileAttributesW", "Str", A_LoopFileFullPath, "UInt")
+            if flags != 0xFFFFFFFF && !(flags & 0x400)
+                files .= this.CollectScripts(A_LoopFileFullPath, filter)
+        }
+        return files
+    }
+
+    BuildScriptTree(files) {
+        root := RTrim(this.folder, "\")
+        tree := {path: root, files: [], children: Map()}
+        if files = ""
+            return tree
+        for path in StrSplit(files, Chr(10)) {
+            parts := StrSplit(SubStr(path, StrLen(root) + 2), "\")
+            node := tree
+            Loop parts.Length - 1 {
+                part := parts[A_Index]
+                if !node.children.Has(part)
+                    node.children[part] := {path: node.path "\" part, files: [], children: Map()}
+                node := node.children[part]
+            }
+            node.files.Push({path: path, name: parts[parts.Length]})
+        }
+        return tree
+    }
+
+    DrawScriptTree(node, depth, searching, selected, focusedGroup, running, &chosen, &groupRow) {
+        indent := ""
+        Loop depth
+            indent .= "    "
+        for entry in node.files {
+            path := entry.path
+            state := path = this.selfPath ? "This app" : (running.Has(path) ? "Running" : "Stopped")
+            row := this.list.Add(, indent entry.name, state (this.drafts.Has(path) ? "  *" : ""))
+            this.rows.Push({path: path, group: false})
+            if path = selected
+                chosen := row
+        }
+        for title, child in node.children {
+            expanded := searching || !this.collapsed.Has(child.path)
+            row := this.list.Add(, indent (expanded ? "▼ " : "▶ ") title, "Folder")
+            this.rows.Push({path: child.path, group: true})
+            if child.path = focusedGroup
+                groupRow := row
+            if expanded
+                this.DrawScriptTree(child, depth + 1, searching, selected, focusedGroup, running, &chosen, &groupRow)
+        }
+    }
+
+    ToggleGroup(row) {
+        if this.listBusy || row < 1 || row > this.rows.Length || !this.rows[row].group
+            return
+        if Trim(this.filter.Value) != ""
+            return  ; Search reveals hits without overwriting the user's collapsed state.
+        path := this.rows[row].path
+        if this.collapsed.Has(path)
+            this.collapsed.Delete(path)
+        else
+            this.collapsed[path] := true
+        this.signature := ""
+        this.Refresh(true, this.editPath, path)
     }
 
     MatchesScript(path, name, query) {
@@ -876,7 +954,7 @@ class ScriptDesk {
 
     ; The open editor is the one target for all actions on the right.
     RowPath(row) {
-        return row ? RTrim(this.folder, "\") "\" this.list.GetText(row, 1) : ""
+        return row > 0 && row <= this.rows.Length && !this.rows[row].group ? this.rows[row].path : ""
     }
 
     SelectRow(path) {
@@ -900,7 +978,7 @@ class ScriptDesk {
         if this.listBusy || row < 1 || row > this.list.GetCount()
             return
         path := this.RowPath(row)
-        if path = this.editPath || this.Selected() != path
+        if path = "" || path = this.editPath || this.Selected() != path
             return
         if !this.EditFile(path) {
             this.SelectRow(this.editPath)
@@ -1145,6 +1223,8 @@ desk := ScriptDesk()
 ^+F12::desk.CopyStartupTrace()
 ~LButton::desk.PressWindow()
 ~LButton Up::desk.DragFinish()
+#HotIf WinActive("ahk_id " desk.gui.Hwnd) && DllCall("user32\GetFocus", "Ptr") = desk.list.Hwnd
+Space::desk.ToggleGroup(desk.list.GetNext(0, "F"))
 #HotIf WinActive("ahk_id " desk.gui.Hwnd) && desk.EditorFocused()
 ^v::desk.PasteEditor()
 +Insert::desk.PasteEditor()
