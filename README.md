@@ -33,7 +33,7 @@ Suggestions, problems or bugs? Let me know in
 ### Features
 
 - Groups scripts by folder, including nested folders. Click a folder row or press **Space** on it to expand or collapse it.
-- **Hide from taskbar** keeps the Desk off the taskbar. Minimize to the tray and double-click its icon to reopen it.
+- **Hide tray icon** is saved per script and applies on **Run** or **Reload** from the Desk. It doesn’t edit the script. **Stop** still works in the Desk.
 - **Ctrl+F** searches filenames, saved code and drafts, including scripts in collapsed folders.
 - The first code match opens and highlights automatically. If there are multiple matches, click **1 of N →** to cycle through them, even across scripts.
 - Keeps drafts when switching scripts. **Ctrl+S** saves; **Run** and **Reload** use the saved code.

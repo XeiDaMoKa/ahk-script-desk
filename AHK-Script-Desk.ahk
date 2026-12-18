@@ -8,7 +8,7 @@ class ScriptDesk {
         this.prefPath := this.prefDir "\settings.ini"
         previous := IniRead(this.prefPath, "General", "Folder", "")
         this.folder := DirExist(previous) ? previous : A_ScriptDir
-        this.hideTaskbar := IniRead(this.prefPath, "General", "HideTaskbar", "0") = "1"
+        this.noTrayInclude := this.prefDir "\no-tray.inc"
         this.signature := ""
         this.rows := []
         this.searchHits := []
@@ -48,12 +48,8 @@ class ScriptDesk {
         this.cardPaint := Map()
         this.listBusy := false
         this.selfPath := A_ScriptFullPath
-        g := this.gui := Gui("-Caption -Border +MinSize960x575", "AHK Script Desk v0.1.1")
+        g := this.gui := Gui("-Caption -Border +MinSize960x575", "AHK Script Desk v0.1.2")
         g.BackColor := "1C0028"
-        if this.hideTaskbar
-            g.Opt("+ToolWindow -E0x40000")
-        A_TrayMenu.Add("Show Script Desk", (*) => this.ShowDesk())
-        A_TrayMenu.Default := "Show Script Desk"
         g.MarginX := 22
         g.MarginY := 16
         this.frameHandler := ObjBindMethod(this, "OwnClientFrame")
@@ -71,7 +67,7 @@ class ScriptDesk {
         }
 
         g.SetFont("s9 Bold cFF5500", "Comfortaa")
-        g.Add("Text", "x22 y6 w360 h18", "AUTOHOTKEY V2 WORKSPACE   /   V0.1.1")
+        g.Add("Text", "x22 y6 w360 h18", "AUTOHOTKEY V2 WORKSPACE   /   V0.1.2")
         g.SetFont("s23 Bold cFF5500", "Comfortaa")
         g.Add("Text", "x20 y44 w448 h35 +0x200", "Script Desk")
         g.SetFont("s10 Norm cD9BFE5", "Comfortaa")
@@ -79,9 +75,6 @@ class ScriptDesk {
         this.maximizeBtn := this.AddButton("x929 y4 w30 h22", "+", "soft", (*) => this.ToggleMaximize())
         this.closeBtn := this.AddButton("x968 y4 w30 h22", "×", "soft", (*) => this.Close())
         this.newBtn := this.AddButton("x890 y44 w108 h35", "+ New script", "accent", (*) => this.NewScript())
-        this.taskbarCheck := g.Add("CheckBox", "x735 y44 w145 h35", "Hide from taskbar")
-        this.taskbarCheck.Value := this.hideTaskbar ? 1 : 0
-        this.taskbarCheck.OnEvent("Click", (*) => this.SetTaskbarHidden(this.taskbarCheck.Value = 1))
 
         this.leftCard := this.AddCard("x12 y88 w343 h490", 32)
         this.rightCard := this.AddCard("x359 y88 w649 h490", 34)
@@ -107,12 +100,14 @@ class ScriptDesk {
         g.SetFont("s9 Bold cFF5500", "Comfortaa")
         this.contextLabel := g.Add("Text", "x370 y101 w320 h21 Background260D32", "EDITOR")
         g.SetFont("s15 Bold cFF5500", "Comfortaa")
-        this.editorLabel := g.Add("Text", "x368 y123 w620 h30 Background260D32", "Choose a script")
+        this.editorLabel := g.Add("Text", "x368 y123 w474 h30 Background260D32", "Choose a script")
         g.SetFont("s10 Norm cD9BFE5", "Comfortaa")
         this.runBtn := this.AddButton("x370 y165 w67 h36", "Run", "teal", (*) => this.ControlScript("Run"))
         this.stopBtn := this.AddButton("x445 y165 w65 h36", "Stop", "soft", (*) => this.ControlScript("Stop"))
         this.reloadBtn := this.AddButton("x518 y165 w83 h36", "Reload", "soft", (*) => this.ControlScript("Reload"))
         this.resetBtn := this.AddButton("x609 y165 w117 h36", "Reset draft", "soft", (*) => this.ResetDraft())
+        this.trayCheck := g.Add("CheckBox", "x855 y123 w143 h30 -Wrap", "Hide tray icon")
+        this.trayCheck.OnEvent("Click", (*) => this.SetScriptTrayHidden(this.trayCheck.Value = 1))
         this.saveBtn := this.AddButton("x855 y165 w143 h36", "Save", "accent", (*) => this.Save())
 
         g.SetFont("s11 Norm cD9BFE5", "Consolas")
@@ -186,7 +181,7 @@ class ScriptDesk {
     }
 
     CopyStartupTrace() {
-        report := "Script Desk v0.1.1 startup sizing"
+        report := "Script Desk v0.1.2 startup sizing"
         for line in this.traceRows
             report .= Chr(13) Chr(10) line
         A_Clipboard := report
@@ -406,14 +401,14 @@ class ScriptDesk {
         this.leftCard.Move(,,,height-150)
         this.rightCard.Move(,,width-371,height-150)
         this.newBtn.Move(width-130)
-        this.taskbarCheck.Move(width-285)
         this.minimizeBtn.Move(width-130)
         this.maximizeBtn.Move(width-91)
         this.closeBtn.Move(width-52)
+        this.trayCheck.Move(width-165)
         this.saveBtn.Move(width-165)
         this.list.Move(,,,height-353)
         this.editor.Move(,,width-392,height-329)
-        this.editorLabel.Move(,,width-392)
+        this.editorLabel.Move(,,width-546)
         this.editorHelp.Move(,height-105,width-544)
         this.nextHitBtn.Move(width-165,height-105)
         this.renameBtn.Move(,height-148)
@@ -528,41 +523,8 @@ class ScriptDesk {
         return {row: row, x: x, y: y}
     }
 
-    ShowDesk() {
-        hwnd := this.gui.Hwnd
-        iconic := DllCall("user32\IsIconic", "Ptr", hwnd, "Int")
-        DllCall("user32\ShowWindow", "Ptr", hwnd, "Int", iconic ? 9 : 5)
-        WinActivate("ahk_id " hwnd)
-    }
-
     MinimizeDesk() {
-        DllCall("user32\ShowWindow", "Ptr", this.gui.Hwnd, "Int", this.hideTaskbar ? 0 : 6)
-    }
-
-    SetTaskbarHidden(hidden) {
-        if hidden = this.hideTaskbar
-            return
-        hwnd := this.gui.Hwnd
-        ; Refresh the shell's taskbar registration without recreating the GUI.
-        DllCall("user32\ShowWindow", "Ptr", hwnd, "Int", 0)
-        try {
-            this.gui.Opt(hidden ? "+ToolWindow -E0x40000" : "-ToolWindow +E0x40000")
-            this.hideTaskbar := hidden
-        } catch as err {
-            this.taskbarCheck.Value := this.hideTaskbar ? 1 : 0
-            this.Say("Could not change taskbar visibility: " err.Message)
-            return
-        } finally {
-            this.ShowDesk()
-        }
-        try {
-            DirCreate(this.prefDir)
-            IniWrite(hidden ? "1" : "0", this.prefPath, "General", "HideTaskbar")
-        } catch as err {
-            this.Say("Taskbar changed for this session, but could not save it: " err.Message)
-            return
-        }
-        this.Say(hidden ? "Minimize hides the Desk. Use its tray icon to bring it back." : "Script Desk is visible on the taskbar.")
+        DllCall("user32\ShowWindow", "Ptr", this.gui.Hwnd, "Int", 6)
     }
 
     ; Borderless chrome avoids the legacy frame caused by clipping a caption.
@@ -692,6 +654,14 @@ class ScriptDesk {
                 this.drafts[dest] := entry
                 this.draftsDirty := true
                 this.PersistDrafts()
+            }
+            if this.ScriptTrayHidden(path) && path != dest {
+                try {
+                    IniWrite("1", this.prefPath, "ScriptTray", this.ScriptTrayKey(dest))
+                    IniDelete(this.prefPath, "ScriptTray", this.ScriptTrayKey(path))
+                } catch {
+                    ; A preference write must not interrupt an already successful rename.
+                }
             }
             for index, item in this.order {
                 if item = path
@@ -1073,8 +1043,50 @@ class ScriptDesk {
         this.EnableAction(this.deleteBtn, external && !active)
         this.EnableAction(this.stopBtn, active)
         this.EnableAction(this.reloadBtn, active)
+        this.trayCheck.Enabled := external
+        this.trayCheck.Value := external && this.ScriptTrayHidden(path) ? 1 : 0
         this.EnableAction(this.resetBtn, path != "" && this.drafts.Has(path))
         this.EnableAction(this.saveBtn, this.editPath != "" && !(this.editor.Value == this.clean))
+    }
+
+    ScriptTrayKey(path) {
+        ; Encode the path so even an equals sign in a filename is a valid INI key.
+        key := ""
+        Loop Parse StrLower(path)
+            key .= Format("{:04X}", Ord(A_LoopField))
+        return key
+    }
+
+    ScriptTrayHidden(path) {
+        return IniRead(this.prefPath, "ScriptTray", this.ScriptTrayKey(path), "0") = "1"
+    }
+
+    SetScriptTrayHidden(hidden) {
+        path := this.editPath
+        if path = "" || path = this.selfPath
+            return
+        try {
+            DirCreate(this.prefDir)
+            IniWrite(hidden ? "1" : "0", this.prefPath, "ScriptTray", this.ScriptTrayKey(path))
+            this.Say(hidden ? "Tray icon hidden on next Run or Reload." : "Default tray behavior restored on next Run or Reload.")
+        } catch as err {
+            this.trayCheck.Value := this.ScriptTrayHidden(path) ? 1 : 0
+            this.Say("Could not save the tray setting: " err.Message)
+        }
+    }
+
+    LaunchScript(path, dir, restart := false) {
+        args := restart ? " /restart" : ""
+        if this.ScriptTrayHidden(path) {
+            DirCreate(this.prefDir)
+            ; AutoHotkey loads this fixed directive before the original .ahk.
+            ; The original path, includes, and contents are left alone.
+            header := "#NoTrayIcon`r`n"
+            if !FileExist(this.noTrayInclude) || !(FileRead(this.noTrayInclude, "UTF-8") == header)
+                this.WriteFile(this.noTrayInclude, header, true)
+            args .= ' /include "' this.noTrayInclude '"'
+        }
+        Run('"' A_AhkPath '"' args ' "' path '"', dir)
     }
 
     ControlScript(action) {
@@ -1091,16 +1103,26 @@ class ScriptDesk {
                 }
                 if !FileExist(path)
                     throw Error("The script is no longer in this folder.")
-                Run('"' A_AhkPath '" "' path '"', dir)
+                this.LaunchScript(path, dir)
                 this.Say(this.editor.Value == this.clean ? "Launch requested for " name "." : "Running the saved " name ". Your draft is unchanged.")
             } else {
                 if !windows.Has(path) {
                     this.Say(name " is no longer running.")
                     return
                 }
-                ; Same AutoHotkey menu commands as Reload Script / Exit.
-                for hwnd in windows[path]
-                    PostMessage(0x111, action = "Reload" ? 65400 : 65405, 0,, "ahk_id " hwnd)
+                if action = "Reload" {
+                    if windows[path].Length > 1 {
+                        this.Say("More than one copy is running. Stop them, then use Run.")
+                        return
+                    }
+                    if !FileExist(path)
+                        throw Error("The script is no longer in this folder.")
+                    this.LaunchScript(path, dir, true)
+                } else {
+                    ; AutoHotkey's Exit command still works without a tray icon.
+                    for hwnd in windows[path]
+                        PostMessage(0x111, 65405, 0,, "ahk_id " hwnd)
+                }
                 this.Say(action = "Reload" && !(this.editor.Value == this.clean) ? "Reloading the saved " name ". Your draft is unchanged." : action " requested for " name ".")
             }
         } catch as err {
