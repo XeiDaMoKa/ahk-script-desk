@@ -8,6 +8,7 @@ class ScriptDesk {
         this.prefPath := this.prefDir "\settings.ini"
         previous := IniRead(this.prefPath, "General", "Folder", "")
         this.folder := DirExist(previous) ? previous : A_ScriptDir
+        this.hideTaskbar := IniRead(this.prefPath, "General", "HideTaskbar", "0") = "1"
         this.signature := ""
         this.rows := []
         this.searchHits := []
@@ -16,6 +17,10 @@ class ScriptDesk {
         this.searchTimer := ObjBindMethod(this, "SearchNow")
         this.collapsed := Map()
         this.collapsed.CaseSense := "Off"
+        this.searchCollapsed := Map()
+        this.searchCollapsed.CaseSense := "Off"
+        this.treeQuery := ""
+        this.matchedFiles := []
         this.editPath := ""
         this.original := ""
         this.clean := ""
@@ -43,8 +48,12 @@ class ScriptDesk {
         this.cardPaint := Map()
         this.listBusy := false
         this.selfPath := A_ScriptFullPath
-        g := this.gui := Gui("-Caption -Border +MinSize960x575", "AHK Script Desk v0.1.0")
+        g := this.gui := Gui("-Caption -Border +MinSize960x575", "AHK Script Desk v0.1.1")
         g.BackColor := "1C0028"
+        if this.hideTaskbar
+            g.Opt("+ToolWindow -E0x40000")
+        A_TrayMenu.Add("Show Script Desk", (*) => this.ShowDesk())
+        A_TrayMenu.Default := "Show Script Desk"
         g.MarginX := 22
         g.MarginY := 16
         this.frameHandler := ObjBindMethod(this, "OwnClientFrame")
@@ -62,14 +71,17 @@ class ScriptDesk {
         }
 
         g.SetFont("s9 Bold cFF5500", "Comfortaa")
-        g.Add("Text", "x22 y6 w360 h18", "AUTOHOTKEY V2 WORKSPACE   /   V0.1.0")
+        g.Add("Text", "x22 y6 w360 h18", "AUTOHOTKEY V2 WORKSPACE   /   V0.1.1")
         g.SetFont("s23 Bold cFF5500", "Comfortaa")
-        g.Add("Text", "x20 y42 w448 h43", "Script Desk")
+        g.Add("Text", "x20 y44 w448 h35 +0x200", "Script Desk")
         g.SetFont("s10 Norm cD9BFE5", "Comfortaa")
-        this.minimizeBtn := this.AddButton("x890 y4 w30 h22", "−", "soft", (*) => DllCall("user32\ShowWindow", "Ptr", this.gui.Hwnd, "Int", 6))
+        this.minimizeBtn := this.AddButton("x890 y4 w30 h22", "−", "soft", (*) => this.MinimizeDesk())
         this.maximizeBtn := this.AddButton("x929 y4 w30 h22", "+", "soft", (*) => this.ToggleMaximize())
         this.closeBtn := this.AddButton("x968 y4 w30 h22", "×", "soft", (*) => this.Close())
         this.newBtn := this.AddButton("x890 y44 w108 h35", "+ New script", "accent", (*) => this.NewScript())
+        this.taskbarCheck := g.Add("CheckBox", "x735 y44 w145 h35", "Hide from taskbar")
+        this.taskbarCheck.Value := this.hideTaskbar ? 1 : 0
+        this.taskbarCheck.OnEvent("Click", (*) => this.SetTaskbarHidden(this.taskbarCheck.Value = 1))
 
         this.leftCard := this.AddCard("x12 y88 w343 h490", 32)
         this.rightCard := this.AddCard("x359 y88 w649 h490", 34)
@@ -82,11 +94,10 @@ class ScriptDesk {
         this.filter.OnEvent("Change", (*) => SetTimer(this.searchTimer, -150))
         this.scriptHeader := g.Add("Text", "x22 y167 w211 h24 +0x200 Background351744 cFF5500", "    Script")
         this.statusHeader := g.Add("Text", "x237 y167 w108 h24 +0x200 Background351744 cFF5500", "   Status")
-        this.list := g.Add("ListView", "x22 y195 w323 h287 -Hdr -Multi -E0x200 -E0x10000 -0x800000 +LV0x10000 Background30133D cD9BFE5", ["Script", "Status"])
+        this.list := g.Add("ListView", "x22 y195 w323 h287 -Hdr -Multi -E0x200 -E0x10000 -0x800000 +LV0x10020 Background30133D cD9BFE5", ["Script", "Status"])
         this.list.ModifyCol(1, 216)
         this.list.ModifyCol(2, 88)
         this.list.OnEvent("ItemSelect", (ctrl, row, isSelected) => isSelected ? this.SelectScript(row) : 0)
-        this.list.OnEvent("Click", (ctrl, row) => this.ToggleGroup(row))
         this.renameBtn := this.AddButton("x22 y492 w155 h33", "Rename", "soft", (*) => this.RenameScript())
         this.deleteBtn := this.AddButton("x189 y492 w156 h33", "Delete", "soft", (*) => this.RecycleScript())
         this.chooseBtn := this.AddButton("x22 y535 w112 h36", "Choose folder", "soft", (*) => this.ChooseFolder())
@@ -175,7 +186,7 @@ class ScriptDesk {
     }
 
     CopyStartupTrace() {
-        report := "Script Desk v0.1.0 startup sizing"
+        report := "Script Desk v0.1.1 startup sizing"
         for line in this.traceRows
             report .= Chr(13) Chr(10) line
         A_Clipboard := report
@@ -395,6 +406,7 @@ class ScriptDesk {
         this.leftCard.Move(,,,height-150)
         this.rightCard.Move(,,width-371,height-150)
         this.newBtn.Move(width-130)
+        this.taskbarCheck.Move(width-285)
         this.minimizeBtn.Move(width-130)
         this.maximizeBtn.Move(width-91)
         this.closeBtn.Move(width-52)
@@ -499,7 +511,58 @@ class ScriptDesk {
             return 0
         NumPut("Int", x, "Int", y, hit)
         row := DllCall("user32\SendMessageW", "Ptr", this.list.Hwnd, "UInt", 0x1012, "Ptr", 0, "Ptr", hit, "Ptr") + 1
+        if row = 0 && this.rows.Length {
+            ; The native hit test can miss empty space on a valid report row.
+            top := DllCall("user32\SendMessageW", "Ptr", this.list.Hwnd, "UInt", 0x1027, "Ptr", 0, "Ptr", 0, "Ptr")
+            rect := Buffer(16, 0)
+            if DllCall("user32\SendMessageW", "Ptr", this.list.Hwnd, "UInt", 0x100E, "Ptr", top, "Ptr", rect, "Ptr") {
+                rowTop := NumGet(rect, 4, "Int")
+                rowHeight := NumGet(rect, 12, "Int") - rowTop
+                if rowHeight > 0 && y >= rowTop {
+                    candidate := top + 1 + Floor((y - rowTop) / rowHeight)
+                    if candidate <= this.rows.Length
+                        row := candidate
+                }
+            }
+        }
         return {row: row, x: x, y: y}
+    }
+
+    ShowDesk() {
+        hwnd := this.gui.Hwnd
+        iconic := DllCall("user32\IsIconic", "Ptr", hwnd, "Int")
+        DllCall("user32\ShowWindow", "Ptr", hwnd, "Int", iconic ? 9 : 5)
+        WinActivate("ahk_id " hwnd)
+    }
+
+    MinimizeDesk() {
+        DllCall("user32\ShowWindow", "Ptr", this.gui.Hwnd, "Int", this.hideTaskbar ? 0 : 6)
+    }
+
+    SetTaskbarHidden(hidden) {
+        if hidden = this.hideTaskbar
+            return
+        hwnd := this.gui.Hwnd
+        ; Refresh the shell's taskbar registration without recreating the GUI.
+        DllCall("user32\ShowWindow", "Ptr", hwnd, "Int", 0)
+        try {
+            this.gui.Opt(hidden ? "+ToolWindow -E0x40000" : "-ToolWindow +E0x40000")
+            this.hideTaskbar := hidden
+        } catch as err {
+            this.taskbarCheck.Value := this.hideTaskbar ? 1 : 0
+            this.Say("Could not change taskbar visibility: " err.Message)
+            return
+        } finally {
+            this.ShowDesk()
+        }
+        try {
+            DirCreate(this.prefDir)
+            IniWrite(hidden ? "1" : "0", this.prefPath, "General", "HideTaskbar")
+        } catch as err {
+            this.Say("Taskbar changed for this session, but could not save it: " err.Message)
+            return
+        }
+        this.Say(hidden ? "Minimize hides the Desk. Use its tray icon to bring it back." : "Script Desk is visible on the taskbar.")
     }
 
     ; Borderless chrome avoids the legacy frame caused by clipping a caption.
@@ -535,8 +598,10 @@ class ScriptDesk {
     DragStart() {
         this.drag := 0
         where := this.ListHit()
-        if IsObject(where) && (path := this.RowPath(where.row)) != ""
-            this.drag := {path: path, folder: this.folder, x: where.x, y: where.y}
+        if IsObject(where) && where.row > 0 && where.row <= this.rows.Length && !this.listBusy {
+            item := this.rows[where.row]
+            this.drag := {path: item.path, group: item.group, folder: this.folder, x: where.x, y: where.y}
+        }
     }
 
     DragFinish() {
@@ -545,7 +610,16 @@ class ScriptDesk {
         if !IsObject(source) || source.folder != this.folder
             return
         target := this.ListHit()
-        if !IsObject(target) || Max(Abs(target.x - source.x), Abs(target.y - source.y)) < 6
+        if !IsObject(target) || target.row < 1 || target.row > this.rows.Length
+            return
+        moved := Max(Abs(target.x - source.x), Abs(target.y - source.y))
+        if source.group {
+            item := this.rows[target.row]
+            if moved < 6 && item.group && item.path = source.path
+                this.ToggleGroup(target.row)
+            return
+        }
+        if moved < 6
             return
         if Trim(this.filter.Value) != "" {
             this.Say("Clear the search before rearranging the list.")
@@ -710,6 +784,12 @@ class ScriptDesk {
         running := this.running := this.RunningWindows()
         filter := Trim(this.filter.Value)
         files := this.OrderedFiles(Sort(RTrim(this.CollectScripts(this.folder, filter), Chr(10))))
+        if !(filter == this.treeQuery) {
+            this.treeQuery := filter
+            this.searchCollapsed.Clear()
+            this.signature := ""
+        }
+        this.matchedFiles := files = "" ? [] : StrSplit(files, Chr(10))
         sig := (filter != "") ":" files Chr(10) "::"
         if files != "" {
             for path in StrSplit(files, Chr(10))
@@ -797,8 +877,9 @@ class ScriptDesk {
             if path = selected
                 chosen := row
         }
+        collapsed := searching ? this.searchCollapsed : this.collapsed
         for title, child in node.children {
-            expanded := searching || !this.collapsed.Has(child.path)
+            expanded := !collapsed.Has(child.path)
             row := this.list.Add(, indent (expanded ? "▼ " : "▶ ") title, "Folder")
             this.rows.Push({path: child.path, group: true})
             if child.path = focusedGroup
@@ -811,13 +892,12 @@ class ScriptDesk {
     ToggleGroup(row) {
         if this.listBusy || row < 1 || row > this.rows.Length || !this.rows[row].group
             return
-        if Trim(this.filter.Value) != ""
-            return  ; Search reveals hits without overwriting the user's collapsed state.
         path := this.rows[row].path
-        if this.collapsed.Has(path)
-            this.collapsed.Delete(path)
+        collapsed := this.treeQuery != "" ? this.searchCollapsed : this.collapsed
+        if collapsed.Has(path)
+            collapsed.Delete(path)
         else
-            this.collapsed[path] := true
+            collapsed[path] := true
         this.signature := ""
         this.Refresh(true, this.editPath, path)
     }
@@ -835,10 +915,7 @@ class ScriptDesk {
 
     BuildSearchHits(query) {
         hits := []
-        for row in this.rows {
-            if row.group
-                continue
-            path := row.path
+        for path in this.matchedFiles {
             if path = this.editPath {
                 value := this.NativeEditorText()
             } else {
@@ -911,9 +988,31 @@ class ScriptDesk {
             return false
         if !this.SelectCodeMatch(this.searchQuery, hit.occurrence)
             return false
+        this.RevealSearchHit(hit.path)
         this.SelectRow(hit.path)
         this.searchIndex := index
         return true
+    }
+
+    RevealSearchHit(path) {
+        if !this.searchCollapsed.Count
+            return
+        SplitPath(path,, &dir)
+        changed := false
+        while dir != "" {
+            if this.searchCollapsed.Has(dir) {
+                this.searchCollapsed.Delete(dir)
+                changed := true
+            }
+            SplitPath(dir,, &parent)
+            if parent = dir
+                break
+            dir := parent
+        }
+        if changed {
+            this.signature := ""
+            this.Refresh(true, path)
+        }
     }
 
     SyncNextMatch() {
